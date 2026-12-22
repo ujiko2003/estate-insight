@@ -11,13 +11,9 @@
 
 선행 2건과 Chunk Step 설계는 2026-11-11, 대상 준비 Step은 2026-11-16 완료(아래 "완료" 참조).
 브랜치 `feat/1-6-collect-step`.
-현재: 작업 순서 3단계 변환 규칙 + 단위 테스트 — 진행 중 (브리프: `briefs/1-6-3.md`). 필드 변환 완료(`86cd2f1`),
-`trade_key` 생성 완료(`e6fb5e0`, 테스트 86건), 다음은 Item → 단지·거래 record + 실제 응답 125건.
+3단계 변환 규칙(`86cd2f1`, `e6fb5e0`, `a8d99a7`)과 원본 저장(`194a384`) 완료. 다음은 5단계 upsert(브리프 `briefs/1-6.md`).
 
-- [ ] **원본 로컬 파일 저장** — 진행 중 (브리프: `briefs/1-6-4.md`, 2026-11-19 킥오프, 실제 Reader·API 호출 포함):
-  수집한 원본 응답을 로컬 파일로 저장 (2단계에서 S3로 교체 예정).
-  DoD: 실행 후 파일이 실제로 생성되는지 확인.
-- [ ] **upsert 로직**: `trade_key` 기준으로 저장, 이미 있는 거래는 갱신만.
+- [ ] **upsert 로직** — 진행 중 (브리프: `briefs/1-6-5.md`, 2026-12-21 착수): `trade_key` 기준으로 저장, 이미 있는 거래는 갱신만.
   DoD: 같은 거래를 두 번 수집해도 행이 중복되지 않는 것 확인.
 - [ ] **`ingest_status` 갱신**: 지역×계약월 단위 수집 상태를 `PENDING → IN_PROGRESS → DONE`
   (또는 `FAILED`)로 갱신.
@@ -135,3 +131,20 @@
 - N 설정값 분리(커밋 `40fd2ac`, DECISIONS 27): `collect.target-months`. 2027-02-10(연도 경계)·명령줄
   `target-months=2` 실행을 PM이 DB에서 대조, 테스트 18건 재실행 통과.
 - 남은 것: `collectStep` Reader 범위(OPEN_QUESTIONS), `PENDING` 복귀 시 지난 수집값 정리(상태 갱신 작업).
+
+### 1-6 (부분). 변환 규칙 + 단위 테스트 (브리프: `briefs/1-6-3.md`)
+- `AptTradeFieldParser`(필드 변환, `86cd2f1`), `TradeKeyGenerator`(`e6fb5e0`), `AptTradeItemConverter`와
+  단지·거래 record(`a8d99a7`). DECISIONS 29~33, 40.
+- 확인: 실제 응답 125건이 예외 없이 변환, 서로 다른 `trade_key` 125개, 단지 80, 해제 1, 동 null 86, 등기 45.
+  첫 건 키는 셸로 따로 계산한 고정값과 일치. 테스트 114건 통과(PM 재실행).
+
+### 1-6 (부분). 원본 로컬 파일 저장 (브리프: `briefs/1-6-4.md`)
+- 실제 Reader(Job `ExecutionContext`), `FetchRawProcessor`(API 호출 → 파싱 전 저장 → 페이지 반복),
+  `RawResponseStore`/`LocalRawResponseStore`, `RawKeyWriter`(`raw_s3_key` UPDATE) (커밋 `194a384`). DECISIONS 36~39, 41.
+- DoD 확인(PM이 DB·파일 대조):
+  - `runDate=2026-11-20`, `2026-11-21` COMPLETED, `collectStep` read/write/commit 3.
+  - 원본 6개(3개월 × 2회 실행), `resultCode` 000.
+  - `raw_s3_key`에 상대 경로가 기록되고 범위 밖 달은 비어 있음.
+  - `git status`에 원본이 나타나지 않고, 원본 파일에 키 없음.
+  - `:batch:test --rerun` 114건 통과, 전후 `batch_job_execution` 23건·원본 6개 동일.
+- 남은 것(OPEN_QUESTIONS): 429 등 4xx/5xx 응답 본문 미저장, 초당 호출 제한 대응, 서비스키 기동 시 검증.

@@ -664,6 +664,8 @@ Writer는 단지를 `aptSeq`로 중복 제거해 먼저 upsert하고 거래를 u
 
 ## 32. 전용면적 소수 셋째 자리 이상 — 반올림하지 않고 예외
 
+> **2026-11-19 40번으로 대체됨**: 실제 응답 125건 중 15건이 소수 셋째 자리 이상이라 HALF_UP 반올림으로 바꿨다.
+
 **문제**: 전용면적은 `NUMERIC(8,2)`에 저장하고, 29번에 따라 scale 2로 정규화한 값이 `trade_key`에 들어간다.
 API가 `84.935`처럼 소수 셋째 자리 이상을 보내면 어떻게 처리할지 정해야 했다.
 
@@ -809,6 +811,16 @@ API가 `84.935`처럼 소수 셋째 자리 이상을 보내면 어떻게 처리�
 **결정**: (A). Job 컨텍스트에 직접 쓸지 `ExecutionContextPromotionListener`를 쓸지는 Hy가 구현하며 고른다.
 2026-11-19, Hy(PM 의견 채택).
 
+**구현 확정(커밋 `194a384`, Hy)**:
+- Tasklet이 Job `ExecutionContext`에 직접 넣는다.
+- 값은 `"지역|월"` 문자열 목록으로 둔다(`CollectTarget` record를 그대로 넣지 않음).
+- 이유: Batch 6의 `DefaultExecutionContextSerializer`는 `java.*`·`org.springframework.batch.**` 밖의 클래스를
+  역직렬화하지 않는다. 직접 만든 record를 넣으면 재시작할 때 `InvalidClassException`이 난다.
+- 검토한 대안: `ExecutionContextPromotionListener`
+
+**결과**: `runDate=2026-11-20` 실행이 FAILED(job 20)한 뒤 같은 `runDate`로 재실행(job 21)했다. `prepareTargetsStep`은
+건너뛰고, Job 컨텍스트에서 목록을 복원해 `collectStep`만 실행됐다(PM이 `batch_job_execution`·`batch_step_execution`에서 대조).
+
 **이유**:
 - 대상 월 계산이 한 번만 일어나고, 재시작할 때도 저장된 목록을 그대로 쓴다.
 - Step 간 데이터 전달은 Spring Batch의 핵심 개념이라 학습 목표와 맞는다.
@@ -830,3 +842,55 @@ API가 `84.935`처럼 소수 셋째 자리 이상을 보내면 어떻게 처리�
 디버깅이 필요한 실패 응답을 남기지 않는다.
 
 **함께 알아둘 것**: Chunk 트랜잭션이 롤백되어도 파일은 남는다. 이 결정에서는 의도된 동작이다.
+
+---
+
+## 40. 전용면적 — 소수 둘째 자리 HALF_UP 반올림 (32번 대체)
+
+**문제**: 32번 결정에서는 소수 셋째 자리 이상을 예외로 처리했다. 그런데 실제 응답 125건 중 15건이 `31.402`,
+`59.9772`처럼 소수 셋째·넷째 자리였다. 예외로 두면 24번 결정에 따라 거의 모든 달이 `FAILED`가 된다.
+실제 응답 테스트에서 이 문제가 드러났다. 1-6 ③ 킥오프 때 PM이 "`84.93` 같은 소수"라고 적어 이 분포를 놓쳤다.
+
+**검토한 대안**:
+- (A) 기존대로 반올림 없이 예외
+- (B) `setScale(2, RoundingMode.HALF_UP)`로 반올림
+- (C) V6로 컬럼을 `NUMERIC(10,4)`로 넓힘
+
+**결정**: (B). `parseArea`와 `TradeKeyGenerator`에 같은 규칙을 적용한다. 2026-11-19, Hy(커밋 `a8d99a7`).
+
+**이유**:
+- DB 컬럼이 `NUMERIC(8,2)`이므로 저장값과 키 입력값을 일치시킨다.
+- 원본 정밀도는 원본 파일(37·39번)에 남는다.
+
+**결과**: 125건 전부 변환됐다. `trade_key`는 서로 다른 값 125개였고, 기존 고정값(`db9b647c…`)은 바뀌지 않았다.
+테스트 105건 통과(PM 재실행 시 전체 114건 통과).
+
+**한계**: 서로 다른 면적이 반올림 후 같아지면서 단지·날짜·층·금액·동까지 모두 같으면 한 건으로 합쳐진다.
+CLAUDE.md의 `trade_key` 한계와 같은 종류이고, 발생 가능성은 매우 낮다.
+
+---
+
+## 41. 원본 저장소 — `RawResponseStore` 인터페이스 + 로컬 구현
+
+**문제**: 1단계에서는 원본을 로컬 파일로 저장하고, 2단계에서 S3로 바꾼다.
+
+**검토한 대안**:
+- (A) Processor 안에서 직접 `Files.writeString`으로 저장
+- (B) `RawResponseStore` 인터페이스 뒤에 두고 `LocalRawResponseStore`를 구현
+
+**결정**: (B). 2026-11-19, Hy(커밋 `194a384`).
+
+**이유**:
+- 2단계에서 S3 구현으로 바꿀 때 Processor를 수정하지 않는다.
+- 테스트에서 메모리 구현으로 대체할 수 있다(`FetchRawProcessorTest`).
+
+---
+
+## 36·37·39번 결과 (커밋 `194a384`, PM이 DB와 파일로 대조)
+
+- `runDate=2026-11-20`(job 21)과 `2026-11-21`(job 23) 둘 다 COMPLETED였다. `collectStep`은 read 3 / write 3 / commit 3, 0.39~0.42초.
+- 원본은 `batch/data/raw/apt-trade/sgg=11680/deal_ym={202609,202610,202611}/run_date={2026-11-20,2026-11-21}/page-001.xml`
+  6개다. 모두 `resultCode` 000, `totalCount` 127·156·30이고, 실행 한 번에 약 271KB.
+- `raw_s3_key`는 최근 실행(`run_date=2026-11-21`)의 상대 경로다. 범위 밖 202612는 비어 있다.
+- 원본에 `serviceKey`가 없고, `git status`에는 `batch/data/`가 무시 대상(`!!`)으로만 나온다.
+- 9월 건수가 테스트 리소스 125건에서 127건으로 늘었다. 늦은 신고가 실제로 반영되는 사례다(23번 근거).
