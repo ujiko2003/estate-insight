@@ -2,7 +2,11 @@ package com.hy.estate.batch.job;
 
 import com.hy.estate.batch.client.AptTradeApiClient;
 import com.hy.estate.batch.client.AptTradePage;
+import com.hy.estate.batch.client.AptTradeResponse;
 import com.hy.estate.batch.client.AptTradeXmlParser;
+import com.hy.estate.batch.convert.AptComplexRecord;
+import com.hy.estate.batch.convert.AptTradeItemConverter;
+import com.hy.estate.batch.convert.AptTradeRecord;
 import com.hy.estate.batch.store.RawResponseStore;
 import com.hy.estate.batch.util.CollectTarget;
 import lombok.RequiredArgsConstructor;
@@ -10,6 +14,11 @@ import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @Component
 @StepScope
@@ -41,6 +50,10 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
 
         int pageNo = 1;
         int totalPages = 1;
+        int totalCount = 0;
+        List<AptTradeRecord> aptTradeRecordList = new ArrayList<>(); //거래 목록
+        Map<String, AptComplexRecord> aptComplexRecordMap = new LinkedHashMap<>(); //단지 목록
+
         while (pageNo <= totalPages) {
             String xml = apiClient.fetchPage(target.sggCode(), target.dealYm(), pageNo, PAGE_SIZE);
 
@@ -48,10 +61,24 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
             rawStore.save(dirKey + String.format("page-%03d.xml", pageNo), xml);
 
             AptTradePage page = xmlParser.parse(xml);
+            for (AptTradeResponse.Item item : page.items()) {
+                aptTradeRecordList.add(AptTradeItemConverter.toTrade(item));
+
+                AptComplexRecord complex = AptTradeItemConverter.toComplex(item);
+                aptComplexRecordMap.put(complex.aptSeq(), complex);
+            }
+
             totalPages = Math.max(1, (page.totalCount() + PAGE_SIZE - 1) / PAGE_SIZE);          // totalCount와 PAGE_SIZE로 전체 페이지 수 계산 (최소 1)
             pageNo++;
+            totalCount = page.totalCount();
         }
-        return new RawSaveResult(target.sggCode(), target.dealYm(), dirKey);
+        return new RawSaveResult(target.sggCode(),
+                target.dealYm(),
+                dirKey,
+                totalCount,
+                new ArrayList<>(aptComplexRecordMap.values()),
+                aptTradeRecordList
+                );
     }
 
 

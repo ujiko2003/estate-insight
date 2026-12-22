@@ -76,8 +76,13 @@ class FetchRawProcessorTest {
         assertThat(store.saved).containsOnlyKeys(
                 "apt-trade/sgg=11680/deal_ym=202609/run_date=2026-11-21/page-001.xml");
         assertThat(store.saved.values()).containsExactly(xml);
-        assertThat(result).isEqualTo(new RawSaveResult(
-                "11680", "202609", "apt-trade/sgg=11680/deal_ym=202609/run_date=2026-11-21/"));
+        assertThat(result.sggCode()).isEqualTo("11680");
+        assertThat(result.dealYm()).isEqualTo("202609");
+        assertThat(result.rawKey()).isEqualTo("apt-trade/sgg=11680/deal_ym=202609/run_date=2026-11-21/");
+        assertThat(result.totalCount()).isEqualTo(125);
+        // 거래는 전부, 단지는 aptSeq 기준 중복 제거 (은마 12건 → 1개)
+        assertThat(result.tradeRecords()).hasSize(125);
+        assertThat(result.complexRecords()).hasSize(80);
     }
 
     @Test
@@ -97,11 +102,13 @@ class FetchRawProcessorTest {
         FakeApiClient api = new FakeApiClient(page(1, 2500), page(2, 2500), page(3, 2500));
         MemoryStore store = new MemoryStore();
 
-        new FetchRawProcessor(api, new AptTradeXmlParser(), store, "2026-11-21").process(TARGET);
+        RawSaveResult result = new FetchRawProcessor(api, new AptTradeXmlParser(), store, "2026-11-21").process(TARGET);
 
         assertThat(api.calledPages).containsExactly(1, 2, 3);
         assertThat(store.saved.keySet()).extracting(key -> key.substring(key.lastIndexOf('/') + 1))
                 .containsExactly("page-001.xml", "page-002.xml", "page-003.xml");
+
+        assertThat(result.totalCount()).isEqualTo(2500);
     }
 
     // 결정 39: 파싱 전에 저장하므로 오류 응답도 원본으로 남는다
