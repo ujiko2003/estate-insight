@@ -11,16 +11,41 @@ import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.stereotype.Component;
 
 
+/**
+ * [흐름 Step 2 - Writer] Processor가 만든 RawSaveResult를 받아 DB에 쓴다.
+ *
+ *   순서: ① 단지 upsert(apt_complex) → ② 거래 upsert(apt_trade) → ③ ingest_status.raw_s3_key 기록
+ *   단지가 먼저인 이유: apt_trade.apt_seq가 apt_complex(apt_seq)를 가리키는 FK라서,
+ *   단지가 없는 거래를 넣으면 FK 위반 에러가 난다.
+ *
+ * - ItemWriter<RawSaveResult>: Chunk Step의 마지막 칸. chunk(1)이라 write()에 item이 1개씩 들어온다.
+ * - write()가 끝나면 스프링 배치가 트랜잭션을 커밋한다. 중간에 예외가 나면 ①②③이 모두 롤백된다.
+ * - JPA 대신 SQL(JdbcTemplate)을 쓰는 이유: PostgreSQL의 ON CONFLICT upsert를 그대로 쓰고,
+ *   수백 건을 batchUpdate로 한 번에 보내기 위해서다.
+ * - 클래스 이름은 raw_s3_key만 기록하던 시절의 것이라 지금 역할보다 좁다.
+ */
 @Component
 @StepScope
 public class RawKeyWriter implements ItemWriter<RawSaveResult> {
 
+    /** ③ 원본 위치 기록. ? 자리에 (rawKey, sggCode, dealYm)이 순서대로 들어간다. */
     private static final String UPDATE_SQL = """
             UPDATE ingest_status
             SET raw_s3_key = ?
             WHERE sgg_code = ? AND deal_ym = ?
             """;
 
+    /**
+     * ① 단지 upsert. :이름 자리에는 AptComplexRecord의 같은 이름 접근자 값이 들어간다(:aptSeq ← record.aptSeq()).
+     *
+     * - ON CONFLICT (apt_seq): 같은 apt_seq(PK)가 이미 있으면 INSERT 대신 DO UPDATE로 간다.
+     * - EXCLUDED: "방금 넣으려다 충돌로 막힌 새 값". EXCLUDED.apt_name = 이번에 API에서 온 단지명.
+     * - WHERE (...) IS DISTINCT FROM (...): 7개 컬럼 중 하나라도 다를 때만 UPDATE한다.
+     *     값이 같으면 아무것도 하지 않는다 → updated_at이 "값이 실제로 바뀐 시각"이 된다.
+     *     <> 대신 IS DISTINCT FROM을 쓰는 이유: NULL <> NULL은 true가 아니라 NULL(모름)이라 비교가 틀어진다.
+     * - location(좌표)·created_at은 INSERT·SET 어디에도 없다.
+     *     location은 1-7 지오코딩이 채울 값이라 매일 NULL로 덮어쓰면 안 되고, created_at은 최초 저장 시각이다.
+     */
     private static final String UPSERT_COMPLEX_SQL = """
             INSERT INTO apt_complex (apt_seq, apt_name,sgg_code, umd_code, umd_name, jibun_address, road_address, build_year)
             VALUES (:aptSeq, :aptName, :sggCode, :umdCode, :umdName, :jibunAddress, :roadAddress, :buildYear)
@@ -39,6 +64,15 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
                  EXCLUDED.jibun_address, EXCLUDED.road_address, EXCLUDED.build_year)
             """;
 
+    /**
+     * ② 거래 upsert. 단지 SQL과 구조가 같고, 충돌 기준만 trade_key(UNIQUE)다.
+     *
+     * - trade_key: API에 거래 ID가 없어서 (단지, 계약일, 층, 면적, 금액, 동)으로 만든 SHA-256 지문(TradeKeyGenerator).
+     *   해제 여부는 키에 넣지 않는다 → 같은 거래가 나중에 해제로 바뀌어 오면 새 행이 아니라 이 UPDATE로 반영된다.
+     * - id(BIGSERIAL)는 DB가 자동으로 번호를 매기므로 넣지 않는다.
+     * - DB 컬럼은 is_cancelled인데 record 필드는 cancelled라서 파라미터는 :cancelled다.
+     * - 2026-12-24 재수집 결과: 376건 중 값이 바뀐 10건만 UPDATE되고 나머지 366건은 그대로였다.
+     */
     private static final String UPSERT_TRADE_SQL = """
             INSERT INTO apt_trade (trade_key, apt_seq, sgg_code, deal_date, deal_amount, exclusive_area, floor, apt_dong, dealing_type, buyer_type, seller_type, registered_date, is_cancelled, cancelled_date)
             VALUES (:tradeKey, :aptSeq, :sggCode, :dealDate, :dealAmount, :exclusiveArea, :floor, :aptDong, :dealingType, :buyerType, :sellerType, :registeredDate, :cancelled, :cancelledDate)
@@ -68,14 +102,25 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
     private final JdbcTemplate jdbcTemplate;
     private final NamedParameterJdbcTemplate namedParameterJdbcTemplate;
 
+    /**
+     * - JdbcTemplate: Boot가 DataSource(application.yml의 DB 접속 정보)로 자동 생성해 주입한다. ? 위치 파라미터 방식.
+     * - NamedParameterJdbcTemplate: 같은 JdbcTemplate을 감싸서 :이름 파라미터를 쓸 수 있게 한다.
+     *   컬럼이 14개인 거래 SQL에서 순서 실수(같은 Integer 타입인 floor와 dealAmount가 뒤바뀌는 등)를 막기 위해 쓴다.
+     */
     public RawKeyWriter(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
         this.namedParameterJdbcTemplate = new NamedParameterJdbcTemplate(jdbcTemplate);
     }
 
+    /**
+     * @param chunk 이번 chunk의 item 묶음. chunk(1)이라 RawSaveResult 1개(= 지역×월 1개)가 들어 있다.
+     */
     @Override
     public void write(Chunk<? extends RawSaveResult> chunk) throws Exception {
         for (RawSaveResult result : chunk) {
+            // record 목록 → SQL 파라미터 배열.
+            // SimplePropertySqlParameterSource(record): SQL에서 :aptSeq를 만나면 record.aptSeq()를 불러 값을 준다.
+            // stream().map(...).toArray(...)는 Kotlin의 list.map { ... }.toTypedArray()와 같다.
             SqlParameterSource[] parameterSource = result.complexRecords().stream()
                             .map(SimplePropertySqlParameterSource::new)
                                     .toArray(SqlParameterSource[]::new);
@@ -84,6 +129,10 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
                             .map(SimplePropertySqlParameterSource::new)
                                     .toArray(SqlParameterSource[]::new);
 
+            // batchUpdate: 같은 SQL을 값만 바꿔 여러 번 실행하되, DB에 한 묶음으로 보내 왕복 횟수를 줄인다.
+            // 반환값(int[])은 행마다 "실제로 바뀐 행 수"다(INSERT·UPDATE면 1, WHERE에 걸려 건너뛰면 0).
+            // 그래서 저장 건수 집계에 쓰면 안 된다(재수집한 날은 대부분 0).
+            // ① 단지 → ② 거래 순서가 중요하다(FK).
             namedParameterJdbcTemplate.batchUpdate(UPSERT_COMPLEX_SQL, parameterSource);
             namedParameterJdbcTemplate.batchUpdate(UPSERT_TRADE_SQL,tradeParameterSource);
             jdbcTemplate.update(UPDATE_SQL,result.rawKey(),result.sggCode(),result.dealYm());
