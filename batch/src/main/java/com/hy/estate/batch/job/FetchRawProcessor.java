@@ -51,7 +51,7 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
         int pageNo = 1;
         int totalPages = 1;
         int totalCount = 0;
-        List<AptTradeRecord> aptTradeRecordList = new ArrayList<>(); //거래 목록
+        Map<String, AptTradeRecord> aptTradeRecordMap = new LinkedHashMap<>(); //거래 목록
         Map<String, AptComplexRecord> aptComplexRecordMap = new LinkedHashMap<>(); //단지 목록
 
         while (pageNo <= totalPages) {
@@ -62,7 +62,12 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
 
             AptTradePage page = xmlParser.parse(xml);
             for (AptTradeResponse.Item item : page.items()) {
-                aptTradeRecordList.add(AptTradeItemConverter.toTrade(item));
+                AptTradeRecord trade = AptTradeItemConverter.toTrade(item);
+                AptTradeRecord existing = aptTradeRecordMap.get(trade.tradeKey());
+
+                if (existing == null || existing.cancelled()) {
+                    aptTradeRecordMap.put(trade.tradeKey(), trade);
+                }
 
                 AptComplexRecord complex = AptTradeItemConverter.toComplex(item);
                 aptComplexRecordMap.put(complex.aptSeq(), complex);
@@ -77,7 +82,7 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
                 dirKey,
                 totalCount,
                 new ArrayList<>(aptComplexRecordMap.values()),
-                aptTradeRecordList
+                new ArrayList<>(aptTradeRecordMap.values())
                 );
     }
 
