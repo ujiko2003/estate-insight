@@ -1145,3 +1145,35 @@ JPA + Hibernate Spatial 엔티티는 1-8 조회에서 쓴다. (PM 판단, Hy 동
 
 **이유**: 배치 쓰기는 1-6부터 JDBC로 통일했다. 파라미터 이름을 `lng`/`lat`로 두어 `ST_MakePoint(x=경도, y=위도)` 순서 실수를 이름으로 막는다.
 뒤바뀜은 1-7 DoD 4(강남구 범위 검사)로 한 번 더 잡는다.
+
+## 56. 카카오 응답 — 문자열 파서 없이 RestClient가 record로 바로 변환
+
+**문제**: 카카오 주소 검색 응답을 어떻게 객체로 바꿀지. 1-5 국토부 응답은 원본 저장 때문에 문자열로 받아 파서를 따로 뒀다.
+
+**검토한 대안**: 1-5처럼 문자열 수신 후 파서 분리 / RestClient `body(KakaoAddressResponse.class)`로 바로 변환.
+
+**결정**: 바로 변환. `KakaoAddressResponse(documents)`, `Document(x, y)`만 매핑한다. (Hy 결정, 5e9d047)
+
+**이유**: 카카오 응답은 원본 저장이 필요 없고, 코드가 짧다.
+
+**결과**: 실제 응답 2건(찾음·0건)을 테스트 리소스로 두고 `KakaoAddressResponseTest` 2건 통과.
+
+## 57. 지오코딩 캐시 — `GeocodeCache` 인터페이스 뒤에 JDBC 구현
+
+**문제**: 캐시 규칙(결정 53)을 DB 없이 검증하고 싶다.
+
+**검토한 대안**: 서비스에서 JdbcTemplate 직접 사용 / 인터페이스 + JDBC 구현.
+
+**결정**: `GeocodeCache` 인터페이스, 구현은 `JdbcGeocodeCache`(`ON CONFLICT (address_key)` upsert, `attempt_count + 1`). (Hy 결정, 5e9d047)
+
+**이유**: 메모리 구현으로 캐시 규칙을 단위 테스트할 수 있고, 테스트가 실제 DB에 쓰지 않는다.
+
+**결과**: `GeocodeServiceTest` 4건 — 같은 주소 2회 조회 시 호출 1회, NOT_FOUND 캐시, FAILED 후 재호출, 공백만 다른 주소 같은 키. `JdbcGeocodeCache` 자체는 단위 테스트 없음(bootRun 후 DB 조회로 확인 예정).
+
+## 58. 지번→도로명 재시도는 geocodeStep Processor가 담당
+
+**문제**: 결정 52(지번 먼저, 못 찾으면 도로명)를 어디서 구현할지.
+
+**결정**: `GeocodeService`는 주소 하나만 다루고, 재시도 순서는 호출하는 쪽(geocodeStep Processor)에서 정한다. (Hy 결정, 5e9d047)
+
+**이유**: 서비스는 주소 하나 → 결과 하나로 단순하게 유지한다. 캐시도 주소 단위로 쌓인다.

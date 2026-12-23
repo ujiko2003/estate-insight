@@ -156,4 +156,4 @@
   - 복구(job 37): FAILED → DONE, `last_error` 지워짐.
 - 남은 것(OPEN_QUESTIONS): Writer 예외 시 FAILED 미기록, 같은 `runDate` 재시도 불가, PENDING 복귀 시 지난 건수 잔존,
   해제·재신고 규칙과 Writer SQL 테스트 없음(1-9 후보).
-- 1-6 전체 완료(2026-12-23). 브랜치 `feat/1-6-collect-step`, main 미병합.
+- 1-6 전체 완료(2026-12-23). 브랜치 `feat/1-6-collect-step`, main 병합 완료(51c977e, fast-forward).
