@@ -894,3 +894,175 @@ CLAUDE.md의 `trade_key` 한계와 같은 종류이고, 발생 가능성은 매�
 - `raw_s3_key`는 최근 실행(`run_date=2026-11-21`)의 상대 경로다. 범위 밖 202612는 비어 있다.
 - 원본에 `serviceKey`가 없고, `git status`에는 `batch/data/`가 무시 대상(`!!`)으로만 나온다.
 - 9월 건수가 테스트 리소스 125건에서 127건으로 늘었다. 늦은 신고가 실제로 반영되는 사례다(23번 근거).
+
+---
+
+> 42~50번은 1-6 ⑤ upsert(`5ff0410`, `c86292a`)와 ⑥ 상태 기록(`f691c7c`) 커밋의 `결정:` 줄이다. 브리프 `briefs/1-6-5.md`.
+
+## 42. Processor → Writer 전달 — Processor가 변환까지, Writer는 하나
+
+**문제**: `FetchRawProcessor`는 페이지마다 XML을 파싱하면서 `items`를 버리고 있었다. 단지·거래를 저장하려면 변환 결과가
+Writer까지 가야 한다.
+
+**검토한 대안**:
+- (A) Processor가 변환하고 결과 record 하나(`rawKey`, `totalCount`, 단지 목록, 거래 목록)로 넘긴다
+- (B) Writer가 원본 파일을 다시 읽어 파싱·변환한다
+- (C) (A)처럼 넘기되 `CompositeItemWriter`로 Writer 3개(단지·거래·rawKey)를 둔다
+
+**결정**: (A), Writer는 하나로 두고 단지 → 거래 → 상태 기록 순서로 저장한다. 2026-12-22, Hy(커밋 `5ff0410`).
+
+**이유**: 이미 파싱한 `items`로 한 번만 변환한다. 저장 순서(FK 때문에 단지 먼저)가 한 메서드 안에서 보인다.
+
+**결과**: `gangnam-202609.xml`로 거래 record 125, 단지 record 80(은마 12건이 단지 1개로). 같은 작업에서 `totalCount`를
+페이지마다 더하던 버그를 대입으로 고쳤다(3페이지 2500건 시나리오에서 7500 → 2500).
+
+---
+
+## 43. upsert SQL 바인딩 — `NamedParameterJdbcTemplate` 이름 파라미터
+
+**문제**: 거래 upsert는 컬럼이 14개다. `?` 순서로 맞추면 같은 타입 컬럼(`floor`와 `deal_amount`는 둘 다 Integer)이
+뒤바뀌어도 에러 없이 잘못 저장된다.
+
+**검토한 대안**: (A) `JdbcTemplate` + `?` (B) `NamedParameterJdbcTemplate` + `:이름` (C) `JdbcBatchItemWriter`
+(item이 "한 달"이라 거래 목록을 다시 풀어야 해서 맞지 않음)
+
+**결정**: (B). `SimplePropertySqlParameterSource`로 record 접근자를 `:이름`에 바인딩한다. 2026-12-22, Hy(커밋 `5ff0410`).
+
+**이유**: 순서 실수가 조용한 데이터 오류가 되는 것을 이름으로 막는다.
+
+**결과**: 같은 작업 중 `?`를 그대로 쓴 상태 기록 SQL(`UPDATE ingest_status`)에서는 `?` 개수와 인자가 어긋나 실행 중
+실패한 일이 있었다(`f691c7c` 기록). 이름 파라미터를 쓴 upsert 두 SQL에서는 이런 실패가 기록되지 않았다.
+
+---
+
+## 44. 키 충돌 시 갱신 범위 — 값이 바뀐 행만, `location`·`created_at` 제외
+
+**문제**: 최근 3개월을 매일 다시 받는다(23번). 충돌할 때마다 덮어쓰면 `updated_at`이 "마지막 수집 시각"이 되어 해제·등기가
+언제 반영됐는지 알 수 없고, 매일 모든 행에 쓰기가 생긴다. `apt_complex.location`은 1-7 지오코딩이 채울 값이다.
+
+**검토한 대안**:
+- (A) 충돌하면 항상 `EXCLUDED`로 덮어쓰고 `updated_at = now()`
+- (B) `DO UPDATE ... WHERE (기존 컬럼들) IS DISTINCT FROM (EXCLUDED 컬럼들)`로 실제로 바뀐 행만 갱신
+
+**결정**: (B). `location`과 `created_at`은 INSERT와 SET 어디에도 넣지 않는다. 2026-12-22, Hy(커밋 `5ff0410`).
+
+**이유**: `updated_at`이 "값이 바뀐 시각"을 뜻하게 하고, 매일 재수집할 때 쓰기를 줄인다. NULL이 섞인 컬럼(동 86/125, 등기일)
+때문에 `<>` 대신 `IS DISTINCT FROM`을 쓴다.
+
+**결과**: 아래 "42~50번 결과" 참조. 재수집에서 거래 376건 중 바뀐 10건만 UPDATE되고 366건과 단지 152개는 UPDATE 0.
+
+---
+
+## 45. 같은 응답 안의 같은 `trade_key` — 해제되지 않은 거래를 남긴다
+
+**문제**: 실제 3개월 응답(`totalCount` 388)에서 같은 키 쌍이 12개 나왔다. 그중 10쌍은 해제된 원거래와 같은 조건의 재신고로,
+`cdealType`만 다르다. 나머지 2쌍은 완전히 같다(CLAUDE.md에 적힌 `trade_key`의 알려진 한계). 응답에서 해제 건이 뒤에 오면 upsert가
+유효 거래를 해제로 덮어써 통계에서 빠진다. 첫 구현에서 10쌍 전부가 `is_cancelled = true`로 저장된 것을 발견했다.
+
+**검토한 대안**:
+- (A) 알려진 한계로 기록만 한다
+- (B) `trade_key`에 해제 여부를 넣는다 — 나중에 해제되는 거래가 새 행으로 생겨, 해제 여부를 키에서 뺀 기존 설계와 충돌
+- (C) Processor에서 키별로 중복을 제거하되, 기존 값이 없거나 해제된 거래일 때만 교체한다
+
+**결정**: (C). 2026-12-23, Hy(커밋 `c86292a`).
+
+**이유**: 해제 건과 재신고 건이 어떤 순서로 와도 유효한 거래가 남는다. 키 설계는 그대로 둔다.
+
+**결과**: 수정 후 재수집(`runDate=2026-12-24`)에서 `is_cancelled` 22 → 12, `updated_at`이 바뀐 행 10(`created_at` 유지),
+INSERT 0. 이 규칙을 검증하는 단위 테스트는 아직 없다(실데이터 재수집으로만 확인).
+
+---
+
+## 46. 한 달 실패 처리 방식 — Processor가 잡아 실패 결과로 넘긴다
+
+**문제**: 24번 결정은 "한 달이 실패해도 다른 달은 계속"이다. Processor가 예외를 던지면 Step 전체가 멈춘다.
+
+**검토한 대안**:
+- (A) `faultTolerant().skip(...)` + `SkipListener`에서 FAILED 기록
+- (B) Processor가 예외를 잡아 `errorMessage`를 채운 실패 결과를 반환하고, Writer가 그 달만 FAILED로 기록
+
+**결정**: (B). 메시지는 `예외클래스: 메시지` 형식(null 방지)이고 `serviceKey` 값은 `***`로 가린다. 2026-12-23, Hy(커밋 `f691c7c`).
+
+**이유**: 실패가 정상 흐름의 값으로 Writer까지 가서, 처리 흐름이 코드에 그대로 보인다.
+
+**한계**: Writer 안의 예외(SQL 오류, DB 장애)는 잡히지 않는다. 이때는 chunk가 롤백되어 그 달이 PENDING으로 남고 Job이 FAILED로
+끝난다(OPEN_QUESTIONS).
+
+---
+
+## 47. `ingest_status` 상태 — `IN_PROGRESS`를 쓰지 않는다
+
+**문제**: BACKLOG의 원래 전이는 `PENDING → IN_PROGRESS → DONE/FAILED`였다.
+
+**검토한 대안**:
+- (A) chunk 트랜잭션 안에서 `IN_PROGRESS`를 쓴다 — `DONE`과 함께 커밋되어 밖에서 관측되지 않는다
+- (B) `REQUIRES_NEW`로 처리 시작 시 따로 커밋한다
+- (C) `IN_PROGRESS` 없이 `PENDING → DONE/FAILED`
+
+**결정**: (C). 2026-12-23, Hy(커밋 `f691c7c`).
+
+**이유**: chunk 하나가 한 달이고 트랜잭션도 하나라(21번), 중간 상태는 밖에서 볼 수 없다. 중단된 달은 `PENDING`으로 남아
+같은 의미를 한다.
+
+---
+
+## 48. `saved_count` — 중복 제거 후 거래 record 수 (24번의 `total_count = saved_count` 대체)
+
+**문제**: 44번 결정 때문에 `batchUpdate` 반환값은 "새로 넣거나 바뀐 행 수"다. 재수집한 날은 대부분 0이라 저장 건수로 쓸 수 없다.
+45번 결정으로 거래 record 수가 API 건수보다 적을 수 있다.
+
+**검토한 대안**: (A) API 원본 item 수 (B) `trade_key` 중복 제거 후 거래 record 수 (C) `batchUpdate` 반환값 합
+
+**결정**: (B). 2026-12-23, Hy(커밋 `f691c7c`).
+
+**이유**: DB의 실제 행 수와 일치한다.
+
+**영향**: 24번 이유에 적은 "`total_count = saved_count`가 그 달을 빠짐없이 받았다는 뜻"은 성립하지 않는다. 202610은 180 vs 175처럼
+같은 키 쌍만큼 다르다. 이제 "빠짐없이 받았다"는 `status = DONE`이 뜻한다(Writer가 한 트랜잭션 끝에 기록).
+
+---
+
+## 49. 실패한 달이 있으면 Job을 FAILED로 끝낸다
+
+**문제**: 46번 결정 이후로는 3개월이 모두 실패해도 Step이 COMPLETED라 Job이 COMPLETED(종료 코드 0)로 끝난다. 2단계에서
+종료 코드로 실패를 감지하는 구조(12번)가 이를 놓친다. (OPEN_QUESTIONS에서 옮김)
+
+**검토한 대안**:
+- (A) Job은 COMPLETED로 두고 `ingest_status`에만 기록, 감지는 2단계에서
+- (B) `JobExecutionListener.afterJob`에서 이번 실행 대상 중 FAILED가 하나라도 있으면 Job을 FAILED로, `exit_message`에 실패 대상
+
+**결정**: (B). `CollectResultListener`. 범위 밖의 오래된 FAILED 행은 보지 않는다. 2026-12-23, Hy(커밋 `f691c7c`).
+
+**이유**: 종료 코드만으로 2단계 ECS/EventBridge가 실패를 감지한다.
+
+**한계**: Step은 COMPLETED라 같은 `runDate`를 다시 실행해도 재수집되지 않는다. 다음 날 실행이 최근 3개월을 다시 받으며 재시도한다
+(OPEN_QUESTIONS).
+
+---
+
+## 50. 실패 기록 시 `raw_s3_key`·`collected_at`은 덮어쓰지 않는다
+
+**문제**: 403 같은 HTTP 오류는 원본을 저장하기 전에 실패해서, 이번 실행의 원본 폴더가 없다.
+
+**결정**: FAILED 기록 시 `status`, `last_error`만 쓰고 `total_count`·`saved_count`는 NULL로 둔다. `raw_s3_key`와 `collected_at`은
+그대로 둔다. 2026-12-23, Hy(커밋 `f691c7c`).
+
+**이유**: 없는 경로를 가리키지 않게 하고, `collected_at`을 "마지막으로 성공한 시각"으로 유지한다. 건수를 NULL로 두어
+"FAILED인데 175건"처럼 오해할 값을 남기지 않는다.
+
+---
+
+## 42~50번 결과 (커밋 `5ff0410`·`c86292a`·`f691c7c`, PM이 2026-12-23 DB로 대조)
+
+| 시점 | `apt_trade` | `apt_complex` | 비고 |
+|---|---|---|---|
+| 착수 전(12-21 PM 측정) | 0 | 0 | job 최대 id 23 |
+| `runDate=2026-12-23` 첫 전체 수집 | 376 | 152 | distinct `trade_key` 376, 단지 = 거래의 distinct `apt_seq` 152, `location` 0 |
+| `runDate=2026-12-24` 재수집(45번 적용) | 376 | 152 | INSERT 0, 거래 UPDATE 10(해제 쌍), 나머지 366건·단지 152개 UPDATE 0 |
+| 테스트 `:batch:test --rerun` 전후 | 376 | 152 | 114건 통과, `batch_job_execution` 37 그대로(PM 재실행) |
+
+- 원본 `totalCount` 180·175·33(388)와 저장 175·170·31(376)의 차이 12 = 같은 키 쌍 12개(해제+재신고 10, 완전 동일 2).
+- 상태 전이(PM이 `ingest_status`와 `batch_job_execution`으로 대조):
+  - 잘못된 키(`runDate=2026-12-28`, job 34) → 3개월 FAILED, Job FAILED, `exit_message` "수집 실패 :[11680|202610, 11680|202611, 11680|202612]", 종료 코드 5.
+  - 다음 실행(`runDate=2026-12-29`, job 37) → 3개월 DONE, `last_error` 지워짐, `raw_s3_key`는 12-29 원본.
+  - `last_error`에 `serviceKey` 값이 남은 행 0.

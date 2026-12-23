@@ -2,22 +2,10 @@
 
 > 남은 작업을 하루 단위로 쪼개고, 각 작업에 완료 조건(DoD)을 붙인다. 완료된 작업은 맨 아래
 > "완료" 섹션에 별도로 모아둔다.
-> 마지막 갱신: 2026-11-09 — 1단계는 하루 단위로 분해했고, 2~4단계는 1단계 완료 후 상세
+> 마지막 갱신: 2026-12-23 (1-6 완료) / 2026-11-09 — 1단계는 하루 단위로 분해했고, 2~4단계는 1단계 완료 후 상세
 > 분해할 예정이라 지금은 단계 단위의 큰 덩어리로만 남겨둔다 (`OPEN_QUESTIONS.md` 참조).
 
 ## 진행 중 — 1단계 로컬 MVP
-
-### 1-6. 수집 Step — 진행 중 (브리프: `briefs/1-6.md`)
-
-선행 2건과 Chunk Step 설계는 2026-11-11, 대상 준비 Step은 2026-11-16 완료(아래 "완료" 참조).
-브랜치 `feat/1-6-collect-step`.
-3단계 변환 규칙(`86cd2f1`, `e6fb5e0`, `a8d99a7`)과 원본 저장(`194a384`) 완료. 다음은 5단계 upsert(브리프 `briefs/1-6.md`).
-
-- [ ] **upsert 로직** — 진행 중 (브리프: `briefs/1-6-5.md`, 2026-12-21 착수): `trade_key` 기준으로 저장, 이미 있는 거래는 갱신만.
-  DoD: 같은 거래를 두 번 수집해도 행이 중복되지 않는 것 확인.
-- [ ] **`ingest_status` 갱신**: 지역×계약월 단위 수집 상태를 `PENDING → IN_PROGRESS → DONE`
-  (또는 `FAILED`)로 갱신.
-  DoD: 수집 성공/실패 각각에 대해 상태 전이가 올바른지 확인.
 
 ### 1-7. 지오코딩
 
@@ -148,3 +136,24 @@
   - `git status`에 원본이 나타나지 않고, 원본 파일에 키 없음.
   - `:batch:test --rerun` 114건 통과, 전후 `batch_job_execution` 23건·원본 6개 동일.
 - 남은 것(OPEN_QUESTIONS): 429 등 4xx/5xx 응답 본문 미저장, 초당 호출 제한 대응, 서비스키 기동 시 검증.
+
+### 1-6 (부분). upsert (브리프: `briefs/1-6-5.md`)
+- Processor가 단지·거래 record로 변환해 넘김(`5ff0410`), Writer가 단지 → 거래 upsert(`c86292a`). DECISIONS 42~45.
+- DoD 확인(PM이 2026-12-23 DB에서 대조):
+  - 첫 전체 수집(`runDate=2026-12-23`) `apt_trade` 376 = distinct `trade_key` 376, `apt_complex` 152 = 거래의 distinct `apt_seq`.
+  - 재수집(`2026-12-24`) 후에도 376·152. INSERT 0, 바뀐 10건만 UPDATE(`created_at` 유지, `updated_at` 갱신).
+  - `location`은 SQL에 없고 0건(1-7용으로 보존).
+  - 월별 행 수 175·170·31 = `saved_count`. `totalCount` 388과의 차이 12는 같은 키 쌍(45번).
+  - 테스트 114건 통과, 전후 `batch_job_execution` 37·`apt_trade` 376·`apt_complex` 152 동일(PM 재실행).
+- 브리프 DoD 4(값을 DB에서 직접 바꾼 뒤 재수집)는 따로 하지 않았다. 해제 쌍 10건이 재수집에서 UPDATE된 것으로 같은 동작을 확인했다.
+
+### 1-6 (부분). `ingest_status` 상태 기록
+- `PENDING → DONE/FAILED`(IN_PROGRESS 없음, 47번). Processor는 실패를 결과로 반환(46). 실패한 달이 있으면 Job FAILED(49)
+  (커밋 `f691c7c`, 주석 `9af1e73`). DECISIONS 46~50.
+- DoD 확인(PM이 DB에서 대조):
+  - 성공: 3개월 DONE, `total_count` 180·175·33, `saved_count` 175·170·31 = 월별 행 수.
+  - 실패(잘못된 키, job 34): 3개월 FAILED, `last_error`에 403 메시지(키 값 없음), 건수 NULL, Job FAILED, 종료 코드 5.
+  - 복구(job 37): FAILED → DONE, `last_error` 지워짐.
+- 남은 것(OPEN_QUESTIONS): Writer 예외 시 FAILED 미기록, 같은 `runDate` 재시도 불가, PENDING 복귀 시 지난 건수 잔존,
+  해제·재신고 규칙과 Writer SQL 테스트 없음(1-9 후보).
+- 1-6 전체 완료(2026-12-23). 브랜치 `feat/1-6-collect-step`, main 미병합.
