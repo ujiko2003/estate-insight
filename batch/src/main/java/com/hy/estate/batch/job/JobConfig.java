@@ -51,11 +51,12 @@ public class JobConfig {
     public Job aptTradeDataJob(
             JobRepository jobRepository,
             Step prepareTargetsStep,
-            Step collectStep
-    ) {
+            Step collectStep,
+            CollectResultListener collectResultListener) {
         return new JobBuilder("aptTradeDataJob", jobRepository)
                 .start(prepareTargetsStep)
                 .next(collectStep)
+                .listener(collectResultListener)
                 .build();
     }
 

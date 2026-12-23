@@ -16,6 +16,7 @@ import java.util.List;
  * @param complexRecords aptSeq로 중복 제거된 단지 목록 → apt_complex upsert
  * @param tradeRecords   tradeKey로 중복 제거된 거래 목록 → apt_trade upsert
  *                       같은 키 쌍 때문에 totalCount보다 적을 수 있다(2026-12 데이터: 388 vs 376).
+ * @param errorMessage
  *
  * record: Kotlin data class와 비슷하다. 생성자·접근자(sggCode())·equals·toString이 자동으로 생기고 값을 바꿀 수 없다.
  * 이름은 "원본 저장 결과"만 담던 시절에 지은 것이라 지금 역할(수집·변환 결과)보다 좁다.
@@ -26,6 +27,7 @@ public record RawSaveResult(
         String rawKey,
         int totalCount,
         List<AptComplexRecord> complexRecords,
-        List<AptTradeRecord> tradeRecords
+        List<AptTradeRecord> tradeRecords,
+        String errorMessage
 ) {
 }

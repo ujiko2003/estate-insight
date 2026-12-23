@@ -80,60 +80,65 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
         String dirKey = "apt-trade/sgg=" + target.sggCode()
                 + "/deal_ym=" + target.dealYm()
                 + "/run_date=" + runDate + "/";
+        try {
+            // 페이지 반복용 변수. totalPages는 첫 응답을 받기 전에는 모르니 일단 1로 시작한다.
+            int pageNo = 1;
+            int totalPages = 1;
+            int totalCount = 0;
+            // 거래: 키 = tradeKey(거래 지문). 같은 응답 안에 같은 키가 두 번 나오는 경우가 있다
+            //       (해제된 원거래 + 같은 조건의 재신고). 아래 규칙으로 "해제되지 않은 쪽"을 남긴다.
+            // 단지: 키 = aptSeq. 같은 단지의 거래가 여러 건이어도 단지는 하나만 남긴다(은마 12건 → 1개).
+            // LinkedHashMap: HashMap과 같지만 넣은 순서를 기억한다 → 실행할 때마다 결과 순서가 같아 디버깅이 쉽다.
+            Map<String, AptTradeRecord> aptTradeRecordMap = new LinkedHashMap<>(); //거래 목록
+            Map<String, AptComplexRecord> aptComplexRecordMap = new LinkedHashMap<>(); //단지 목록
 
-        // 페이지 반복용 변수. totalPages는 첫 응답을 받기 전에는 모르니 일단 1로 시작한다.
-        int pageNo = 1;
-        int totalPages = 1;
-        int totalCount = 0;
-        // 거래: 키 = tradeKey(거래 지문). 같은 응답 안에 같은 키가 두 번 나오는 경우가 있다
-        //       (해제된 원거래 + 같은 조건의 재신고). 아래 규칙으로 "해제되지 않은 쪽"을 남긴다.
-        // 단지: 키 = aptSeq. 같은 단지의 거래가 여러 건이어도 단지는 하나만 남긴다(은마 12건 → 1개).
-        // LinkedHashMap: HashMap과 같지만 넣은 순서를 기억한다 → 실행할 때마다 결과 순서가 같아 디버깅이 쉽다.
-        Map<String, AptTradeRecord> aptTradeRecordMap = new LinkedHashMap<>(); //거래 목록
-        Map<String, AptComplexRecord> aptComplexRecordMap = new LinkedHashMap<>(); //단지 목록
+            while (pageNo <= totalPages) {
+                // 정부 API 호출. 결과는 XML 문자열 그대로다.
+                String xml = apiClient.fetchPage(target.sggCode(), target.dealYm(), pageNo, PAGE_SIZE);
 
-        while (pageNo <= totalPages) {
-            // 정부 API 호출. 결과는 XML 문자열 그대로다.
-            String xml = apiClient.fetchPage(target.sggCode(), target.dealYm(), pageNo, PAGE_SIZE);
+                // 파싱 전에 먼저 저장한다 (결정 39). 파싱이 실패해도 원본은 남는다.
+                rawStore.save(dirKey + String.format("page-%03d.xml", pageNo), xml);
 
-            // 파싱 전에 먼저 저장한다 (결정 39). 파싱이 실패해도 원본은 남는다.
-            rawStore.save(dirKey + String.format("page-%03d.xml", pageNo), xml);
+                // XML 문자열 → AptTradePage(totalCount, items). resultCode가 000이 아니면 여기서 예외가 난다.
+                AptTradePage page = xmlParser.parse(xml);
+                for (AptTradeResponse.Item item : page.items()) {
+                    // item 1개 = 응답의 <item> 1개 = 단지 정보와 거래 정보가 섞인 한 줄.
+                    // toTrade: 거래 부분만 골라 숫자·날짜로 변환하고 tradeKey를 만든다.
+                    AptTradeRecord trade = AptTradeItemConverter.toTrade(item);
+                    AptTradeRecord existing = aptTradeRecordMap.get(trade.tradeKey());
 
-            // XML 문자열 → AptTradePage(totalCount, items). resultCode가 000이 아니면 여기서 예외가 난다.
-            AptTradePage page = xmlParser.parse(xml);
-            for (AptTradeResponse.Item item : page.items()) {
-                // item 1개 = 응답의 <item> 1개 = 단지 정보와 거래 정보가 섞인 한 줄.
-                // toTrade: 거래 부분만 골라 숫자·날짜로 변환하고 tradeKey를 만든다.
-                AptTradeRecord trade = AptTradeItemConverter.toTrade(item);
-                AptTradeRecord existing = aptTradeRecordMap.get(trade.tradeKey());
+                    // 같은 키 처리 규칙: 처음 나온 키이거나, 먼저 들어간 것이 해제된 거래일 때만 교체한다.
+                    // → 해제 건과 재신고 건이 어떤 순서로 와도 유효한 거래가 남는다.
+                    // 무조건 put하면 응답에서 나중에 온 해제 건이 이겨서 유효 거래가 통계에서 빠진다(2026-12 실데이터에서 10건 발견).
+                    // ||는 앞이 true면 뒤를 평가하지 않는다. 그래서 existing이 null일 때 existing.cancelled()가 호출되지 않는다.
+                    if (existing == null || existing.cancelled()) {
+                        aptTradeRecordMap.put(trade.tradeKey(), trade);
+                    }
 
-                // 같은 키 처리 규칙: 처음 나온 키이거나, 먼저 들어간 것이 해제된 거래일 때만 교체한다.
-                // → 해제 건과 재신고 건이 어떤 순서로 와도 유효한 거래가 남는다.
-                // 무조건 put하면 응답에서 나중에 온 해제 건이 이겨서 유효 거래가 통계에서 빠진다(2026-12 실데이터에서 10건 발견).
-                // ||는 앞이 true면 뒤를 평가하지 않는다. 그래서 existing이 null일 때 existing.cancelled()가 호출되지 않는다.
-                if (existing == null || existing.cancelled()) {
-                    aptTradeRecordMap.put(trade.tradeKey(), trade);
+                    // toComplex: 단지 부분만 골라낸다. 같은 aptSeq로 put하면 덮어쓰므로 자동으로 중복이 제거된다(마지막 값이 남음).
+                    AptComplexRecord complex = AptTradeItemConverter.toComplex(item);
+                    aptComplexRecordMap.put(complex.aptSeq(), complex);
                 }
 
-                // toComplex: 단지 부분만 골라낸다. 같은 aptSeq로 put하면 덮어쓰므로 자동으로 중복이 제거된다(마지막 값이 남음).
-                AptComplexRecord complex = AptTradeItemConverter.toComplex(item);
-                aptComplexRecordMap.put(complex.aptSeq(), complex);
+                // 올림 나눗셈: (125 + 999) / 1000 = 1, (2500 + 999) / 1000 = 3. 거래가 0건이어도 최소 1페이지.
+                totalPages = Math.max(1, (page.totalCount() + PAGE_SIZE - 1) / PAGE_SIZE);          // totalCount와 PAGE_SIZE로 전체 페이지 수 계산 (최소 1)
+                pageNo++;
+                // totalCount는 "이 페이지 건수"가 아니라 "그 달 전체 건수"라 매 페이지 같은 값이 온다 → 더하지 않고 대입한다.
+                totalCount = page.totalCount();
             }
-
-            // 올림 나눗셈: (125 + 999) / 1000 = 1, (2500 + 999) / 1000 = 3. 거래가 0건이어도 최소 1페이지.
-            totalPages = Math.max(1, (page.totalCount() + PAGE_SIZE - 1) / PAGE_SIZE);          // totalCount와 PAGE_SIZE로 전체 페이지 수 계산 (최소 1)
-            pageNo++;
-            // totalCount는 "이 페이지 건수"가 아니라 "그 달 전체 건수"라 매 페이지 같은 값이 온다 → 더하지 않고 대입한다.
-            totalCount = page.totalCount();
+            // Map은 "키 → 값"이고 Writer는 값(record)들만 필요하므로 values()를 List로 바꿔 담는다.
+            return new RawSaveResult(target.sggCode(),
+                    target.dealYm(),
+                    dirKey,
+                    totalCount,
+                    new ArrayList<>(aptComplexRecordMap.values()),
+                    new ArrayList<>(aptTradeRecordMap.values()),
+                    null
+            );
+        } catch (Exception e) {
+            String message = (e.getClass().getSimpleName() + ": " + e.getMessage()).replaceAll("serviceKey[^&\"\\s]+","serviceKey=***");
+            return new RawSaveResult(target.sggCode(), target.dealYm(), dirKey, 0, List.of(), List.of(), message);
         }
-        // Map은 "키 → 값"이고 Writer는 값(record)들만 필요하므로 values()를 List로 바꿔 담는다.
-        return new RawSaveResult(target.sggCode(),
-                target.dealYm(),
-                dirKey,
-                totalCount,
-                new ArrayList<>(aptComplexRecordMap.values()),
-                new ArrayList<>(aptTradeRecordMap.values())
-                );
     }
 
 

@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // 실제 API를 부르지 않는다. 응답을 정해 둔 가짜 클라이언트와, 메모리에 저장하는 가짜 저장소를 쓴다.
 class FetchRawProcessorTest {
@@ -112,8 +111,9 @@ class FetchRawProcessorTest {
     }
 
     // 결정 39: 파싱 전에 저장하므로 오류 응답도 원본으로 남는다
+    // 결정 24: 실패는 예외로 Step을 멈추지 않고, 실패 결과(errorMessage)로 Writer에 넘겨 그 달만 FAILED로 기록한다
     @Test
-    void 오류_응답도_파싱_전에_저장되고_예외가_난다() {
+    void 오류_응답도_파싱_전에_저장되고_실패_결과로_돌아온다() {
         String errorXml = """
                 <response><header><resultCode>999</resultCode><resultMsg>ERROR</resultMsg></header></response>
                 """;
@@ -121,7 +121,12 @@ class FetchRawProcessorTest {
         MemoryStore store = new MemoryStore();
         FetchRawProcessor processor = new FetchRawProcessor(api, new AptTradeXmlParser(), store, "2026-11-21");
 
-        assertThatThrownBy(() -> processor.process(TARGET)).isInstanceOf(IllegalStateException.class);
+        RawSaveResult result = processor.process(TARGET);
+
         assertThat(store.saved.values()).containsExactly(errorXml);
+        assertThat(result.errorMessage()).isNotBlank();
+        assertThat(result.rawKey()).isEqualTo("apt-trade/sgg=11680/deal_ym=202609/run_date=2026-11-21/");
+        assertThat(result.tradeRecords()).isEmpty();
+        assertThat(result.complexRecords()).isEmpty();
     }
 }

@@ -31,7 +31,12 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
     /** ③ 원본 위치 기록. ? 자리에 (rawKey, sggCode, dealYm)이 순서대로 들어간다. */
     private static final String UPDATE_SQL = """
             UPDATE ingest_status
-            SET raw_s3_key = ?
+            SET raw_s3_key = ?,
+                status = 'DONE',
+                total_count = ?,
+                saved_count = ?,
+                last_error = NULL,
+                collected_at = now()
             WHERE sgg_code = ? AND deal_ym = ?
             """;
 
@@ -99,6 +104,15 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
                 )
             """;
 
+    private static final String FAIL_SQL = """
+            UPDATE ingest_status
+            SET status = 'FAILED',                
+                last_error = ?,
+                total_count = NULL,
+                saved_count = NULL
+            WHERE sgg_code = ? AND deal_ym = ?
+            """;
+
     private final JdbcTemplate jdbcTemplate;
     private final NamedParameterJdbcTemplate namedParameterJdbcTemplate;
 
@@ -118,6 +132,13 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
     @Override
     public void write(Chunk<? extends RawSaveResult> chunk) throws Exception {
         for (RawSaveResult result : chunk) {
+
+            if(result.errorMessage() != null) {
+                jdbcTemplate.update(FAIL_SQL,
+                        result.errorMessage(),result.sggCode(),result.dealYm());
+                continue;
+            }
+
             // record 목록 → SQL 파라미터 배열.
             // SimplePropertySqlParameterSource(record): SQL에서 :aptSeq를 만나면 record.aptSeq()를 불러 값을 준다.
             // stream().map(...).toArray(...)는 Kotlin의 list.map { ... }.toTypedArray()와 같다.
@@ -135,7 +156,8 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
             // ① 단지 → ② 거래 순서가 중요하다(FK).
             namedParameterJdbcTemplate.batchUpdate(UPSERT_COMPLEX_SQL, parameterSource);
             namedParameterJdbcTemplate.batchUpdate(UPSERT_TRADE_SQL,tradeParameterSource);
-            jdbcTemplate.update(UPDATE_SQL,result.rawKey(),result.sggCode(),result.dealYm());
+            jdbcTemplate.update(UPDATE_SQL,result.rawKey(), result.totalCount(),
+                    result.tradeRecords().size(), result.sggCode(),result.dealYm());
         }
     }
 }
