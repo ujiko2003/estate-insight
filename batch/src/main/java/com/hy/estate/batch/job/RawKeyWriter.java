@@ -14,12 +14,22 @@ import org.springframework.stereotype.Component;
 /**
  * [흐름 Step 2 - Writer] Processor가 만든 RawSaveResult를 받아 DB에 쓴다.
  *
- *   순서: ① 단지 upsert(apt_complex) → ② 거래 upsert(apt_trade) → ③ ingest_status.raw_s3_key 기록
+ *   성공 결과: ① 단지 upsert(apt_complex) → ② 거래 upsert(apt_trade) → ③ ingest_status를 DONE으로
+ *   실패 결과: upsert 없이 ingest_status를 FAILED로 (errorMessage가 있으면 실패 결과)
  *   단지가 먼저인 이유: apt_trade.apt_seq가 apt_complex(apt_seq)를 가리키는 FK라서,
  *   단지가 없는 거래를 넣으면 FK 위반 에러가 난다.
  *
+ * ingest_status 상태 전이 (IN_PROGRESS는 쓰지 않는다)
+ *   PENDING (PrepareTargetsTasklet) ──성공──▶ DONE    total_count, saved_count, collected_at 기록
+ *                                   └─실패──▶ FAILED  last_error 기록, 건수는 NULL, collected_at은 마지막 성공 시각 유지
+ *
  * - ItemWriter<RawSaveResult>: Chunk Step의 마지막 칸. chunk(1)이라 write()에 item이 1개씩 들어온다.
  * - write()가 끝나면 스프링 배치가 트랜잭션을 커밋한다. 중간에 예외가 나면 ①②③이 모두 롤백된다.
+ *   그래서 DONE이 기록돼 있다는 것 자체가 "그 달 단지·거래가 다 들어갔다"는 증거다.
+ * - 이 Writer 안에서 난 예외(SQL 오류, DB 장애)는 Processor의 try-catch 밖이라 잡히지 않는다.
+ *   그 경우 Step 전체가 멈추고 chunk가 롤백되어 FAILED도 남지 않는다(상태는 PENDING). Job은 FAILED로 끝난다.
+ * - ? 개수와 update() 인자 개수가 다르면 컴파일은 되고 실행할 때 DB가 거부한다
+ *   ("매개 변수 4에 대해 지정된 값이 없습니다", "열 인덱스가 범위를 벗어났습니다"). SQL을 고치면 인자도 같이 확인할 것.
  * - JPA 대신 SQL(JdbcTemplate)을 쓰는 이유: PostgreSQL의 ON CONFLICT upsert를 그대로 쓰고,
  *   수백 건을 batchUpdate로 한 번에 보내기 위해서다.
  * - 클래스 이름은 raw_s3_key만 기록하던 시절의 것이라 지금 역할보다 좁다.
@@ -28,7 +38,14 @@ import org.springframework.stereotype.Component;
 @StepScope
 public class RawKeyWriter implements ItemWriter<RawSaveResult> {
 
-    /** ③ 원본 위치 기록. ? 자리에 (rawKey, sggCode, dealYm)이 순서대로 들어간다. */
+    /**
+     * ③ 성공 기록. 단지·거래 upsert와 같은 트랜잭션의 맨 마지막에 실행된다.
+     * ? 순서: (rawKey, totalCount, saved_count, sggCode, dealYm)
+     * - saved_count = 중복 제거된 거래 record 수(tradeRecords.size()). DB 실제 행 수와 같다.
+     *   batchUpdate 반환값은 "바뀐 행 수"라 재수집한 날 0이 되므로 쓰지 않는다.
+     *   total_count(API 원본 건수)와는 같은 키 쌍만큼 다를 수 있다(202610: 180 vs 175).
+     * - last_error = NULL: 어제 FAILED였던 달이 오늘 성공하면 지난 에러를 지운다.
+     */
     private static final String UPDATE_SQL = """
             UPDATE ingest_status
             SET raw_s3_key = ?,
@@ -104,6 +121,14 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
                 )
             """;
 
+    /**
+     * 실패 기록. ? 순서: (errorMessage, sggCode, dealYm)
+     * - total_count, saved_count → NULL: "이번 실행에서 받은 것 없음". 지난 성공 값이 남아 있으면
+     *   "FAILED인데 175건 저장"처럼 오해를 부른다.
+     * - raw_s3_key는 건드리지 않는다: 403 같은 HTTP 오류는 원본 저장 전에 실패해서 이번 실행 폴더가 없다.
+     *   덮어쓰면 마지막으로 성공한 원본 위치를 잃는다.
+     * - collected_at도 건드리지 않는다 → "마지막으로 성공한 시각"이라는 의미가 된다.
+     */
     private static final String FAIL_SQL = """
             UPDATE ingest_status
             SET status = 'FAILED',                
@@ -133,6 +158,8 @@ public class RawKeyWriter implements ItemWriter<RawSaveResult> {
     public void write(Chunk<? extends RawSaveResult> chunk) throws Exception {
         for (RawSaveResult result : chunk) {
 
+            // 실패 결과(Processor가 예외를 잡아 errorMessage를 채워 보낸 것)면 FAILED만 기록하고 이 item은 끝.
+            // continue: for문의 다음 바퀴로 바로 넘어간다 → 아래 upsert와 DONE 기록을 건너뛴다.
             if(result.errorMessage() != null) {
                 jdbcTemplate.update(FAIL_SQL,
                         result.errorMessage(),result.sggCode(),result.dealYm());

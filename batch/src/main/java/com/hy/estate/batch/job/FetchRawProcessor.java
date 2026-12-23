@@ -73,13 +73,16 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
      * 2) 페이지 반복: 호출 → 원본 저장 → 파싱 → item마다 변환해 두 Map에 담기
      * 3) Map의 값들을 List로 바꿔 RawSaveResult로 반환
      *
-     * 예외가 나면(API 오류, 파싱 실패, 변환 실패 등) 이 대상의 chunk가 롤백되고 Step이 FAILED가 된다.
+     * 1~3 중 어디서든 예외가 나면(API 403·429, 네트워크 오류, 파싱 실패, 변환 실패 등) 예외를 던지지 않고
+     * errorMessage를 채운 "실패 결과"를 돌려준다 → Writer가 그 달만 FAILED로 기록하고, Step은 다음 달로 계속 간다.
+     * (예외를 던지면 Step 전체가 멈춰 다음 달을 수집하지 못한다. 결정 24)
      */
     @Override
     public RawSaveResult process(CollectTarget target) {
         String dirKey = "apt-trade/sgg=" + target.sggCode()
                 + "/deal_ym=" + target.dealYm()
                 + "/run_date=" + runDate + "/";
+        // dirKey를 try 바깥에 두는 이유: catch 블록에서도 실패 결과에 넣어야 하기 때문(try 안의 변수는 catch에서 안 보인다).
         try {
             // 페이지 반복용 변수. totalPages는 첫 응답을 받기 전에는 모르니 일단 1로 시작한다.
             int pageNo = 1;
@@ -136,6 +139,11 @@ public class FetchRawProcessor implements ItemProcessor<CollectTarget, RawSaveRe
                     null
             );
         } catch (Exception e) {
+            // 에러 메시지 만들기
+            // - "예외클래스: 메시지" 형식: getMessage()는 null일 수 있다. null이 그대로 들어가면 Writer가
+            //   성공으로 판단해 DONE(saved 0)을 기록한다. 클래스 이름을 붙이면 절대 null이 되지 않는다.
+            // - serviceKey 가리기: 네트워크 오류 같은 일부 예외는 메시지에 요청 URL 전체(?serviceKey=실제키&...)를 담는다.
+            //   그대로 last_error에 저장하면 DB에 키가 남으므로 값을 ***로 바꾼다.
             String message = (e.getClass().getSimpleName() + ": " + e.getMessage()).replaceAll("serviceKey[^&\"\\s]+","serviceKey=***");
             return new RawSaveResult(target.sggCode(), target.dealYm(), dirKey, 0, List.of(), List.of(), message);
         }

@@ -26,7 +26,8 @@ import java.util.List;
  *    └─ Step 2 collectStep (Chunk: 읽기 → 가공 → 쓰기를 대상 개수만큼 반복)
  *          Reader    collectTargetReader : 메모장의 "11680|202610" → CollectTarget
  *          Processor FetchRawProcessor   : API 호출 → 원본 저장 → 파싱 → 단지·거래 record로 변환
- *          Writer    RawKeyWriter        : 단지 upsert → 거래 upsert → raw_s3_key 기록
+ *          Writer    RawKeyWriter        : 단지 upsert → 거래 upsert → ingest_status DONE (실패 결과면 FAILED만)
+ *   afterJob  CollectResultListener : 이번 대상 중 FAILED가 있으면 Job을 FAILED로
  *
  * - @Configuration + @Bean: 메서드가 돌려준 객체를 스프링이 보관(빈 등록)하고, 다른 @Bean 메서드의
  *   파라미터로 넣어 준다. 예) aptTradeDataJob(...)의 prepareTargetsStep 파라미터
@@ -46,6 +47,9 @@ public class JobConfig {
      * - start → next: 앞 Step이 실패하면 다음 Step은 실행되지 않고 Job이 FAILED로 끝난다.
      * - incrementer(RunIdIncrementer)는 쓰지 않는다. 쓰면 실행마다 새 파라미터가 붙어
      *   위의 중복 실행 차단이 사라진다.
+     * - listener(collectResultListener): Job이 끝난 직후 afterJob()이 호출된다. 일부 달이 FAILED면
+     *   Step이 전부 COMPLETED여도 Job을 FAILED로 바꿔 종료 코드가 0이 아니게 한다.
+     *   collectResultListener 파라미터에는 @Component로 등록된 CollectResultListener 객체가 들어온다.
      */
     @Bean
     public Job aptTradeDataJob(
