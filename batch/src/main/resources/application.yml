@@ -16,6 +16,10 @@ public-data:
     base-url: https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev
     service-key: ${PUBLIC_DATA_SERVICE_KEY:}
 
+kakao:
+  base-url: https://dapi.kakao.com
+  rest-api-key: ${KAKAO_REST_API_KEY:}
+
 collect:
   target-months: 3
   raw-dir: ${COLLECT_RAW_DIR:data/raw}

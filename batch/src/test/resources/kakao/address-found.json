@@ -1,0 +1,43 @@
+{
+  "documents": [
+    {
+      "address": {
+        "address_name": "서울 강남구 대치동 316",
+        "b_code": "1168010600",
+        "h_code": "1168061000",
+        "main_address_no": "316",
+        "mountain_yn": "N",
+        "region_1depth_name": "서울",
+        "region_2depth_name": "강남구",
+        "region_3depth_h_name": "대치2동",
+        "region_3depth_name": "대치동",
+        "sub_address_no": "",
+        "x": "127.065443830953",
+        "y": "37.4975398441337"
+      },
+      "address_name": "서울 강남구 대치동 316",
+      "address_type": "REGION_ADDR",
+      "road_address": {
+        "address_name": "서울 강남구 삼성로 212",
+        "building_name": "은마아파트",
+        "main_building_no": "212",
+        "region_1depth_name": "서울",
+        "region_2depth_name": "강남구",
+        "region_3depth_name": "대치동",
+        "road_name": "삼성로",
+        "sub_building_no": "",
+        "underground_yn": "N",
+        "x": "127.065915414443",
+        "y": "37.4996157705058",
+        "zone_no": "06284"
+      },
+      "x": "127.065443830953",
+      "y": "37.4975398441337"
+    }
+  ],
+  "meta": {
+    "is_end": true,
+    "pageable_count": 1,
+    "total_count": 1
+  }
+}
