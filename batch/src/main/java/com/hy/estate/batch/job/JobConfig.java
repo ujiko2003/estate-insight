@@ -26,10 +26,14 @@ import java.util.List;
  *   Job: aptTradeDataJob
  *    ├─ Step 1 prepareTargetsStep (Tasklet: 한 번 실행하고 끝)
  *    │     PrepareTargetsTasklet: ingest_status에 PENDING 기록, 대상 목록을 Job 메모장에 저장
- *    └─ Step 2 collectStep (Chunk: 읽기 → 가공 → 쓰기를 대상 개수만큼 반복)
- *          Reader    collectTargetReader : 메모장의 "11680|202610" → CollectTarget
- *          Processor FetchRawProcessor   : API 호출 → 원본 저장 → 파싱 → 단지·거래 record로 변환
- *          Writer    RawKeyWriter        : 단지 upsert → 거래 upsert → ingest_status DONE (실패 결과면 FAILED만)
+ *    ├─ Step 2 collectStep (Chunk: 읽기 → 가공 → 쓰기를 대상 개수만큼 반복)
+ *    │     Reader    collectTargetReader : 메모장의 "11680|202610" → CollectTarget
+ *    │     Processor FetchRawProcessor   : API 호출 → 원본 저장 → 파싱 → 단지·거래 record로 변환
+ *    │     Writer    RawKeyWriter        : 단지 upsert → 거래 upsert → ingest_status DONE (실패 결과면 FAILED만)
+ *    └─ Step 3 geocodeStep (Chunk: 좌표 없는 단지 10개씩)
+ *          Reader    geocodeTargetReader : apt_complex에서 location IS NULL인 단지 → GeocodeTarget
+ *          Processor GeocodeProcessor    : 지번 주소로 좌표 조회, 못 찾으면 도로명 → GeocodedComplex (끝까지 못 찾으면 null로 걸러냄)
+ *          Writer    GeocodeWriter       : apt_complex.location UPDATE
  *   afterJob  CollectResultListener : 이번 대상 중 FAILED가 있으면 Job을 FAILED로
  *
  * - @Configuration + @Bean: 메서드가 돌려준 객체를 스프링이 보관(빈 등록)하고, 다른 @Bean 메서드의
@@ -138,6 +142,21 @@ public class JobConfig {
         return new ListItemReader<>(items);
     }
 
+    /**
+     * Step 3. 지오코딩 Step: 좌표(location)가 없는 단지에 좌표를 채운다. (결정 51: 같은 Job의 별도 Step)
+     *
+     * - 왜 collectStep 안에서 하지 않고 Step을 나눴나: 카카오 장애·한도 초과(429)가 거래 수집 실패로 번지지 않게 하려고.
+     *   collectStep이 커밋한 거래·단지는 이 Step이 실패해도 그대로 남는다.
+     * - 실패한 단지는 location이 NULL로 남고, 다음 실행의 Reader가 다시 읽어 자연히 재시도된다.
+     * - <GeocodeTarget, GeocodedComplex>: Reader가 내주는 타입 → Processor가 돌려주는 타입(= Writer가 받는 타입).
+     * - chunk(10): 단지 10개마다 [읽기 10번 → 가공 10번 → 쓰기 1번(10개 묶음) → 커밋].
+     *     · Processor의 카카오 호출도 이 트랜잭션 안에서 일어난다. chunk를 크게 잡으면 DB 커넥션을 쥔 채
+     *       외부 응답을 오래 기다리게 되므로 단지 단위로는 10 정도로 작게 둔다.
+     *     · Writer가 실패하면 그 chunk에서 저장한 geocode_cache 행도 함께 롤백된다(다음 실행에서 다시 조회).
+     * - 실행 결과 확인(batch_step_execution):
+     *     read_count = 읽은 단지 수, filter_count = Processor가 null을 돌려준(좌표 못 찾은) 수,
+     *     write_count = 좌표를 저장한 수. 2026-12-30 실행: read 161 / filter 0 / write 161.
+     */
     @Bean
     public Step geocodeStep(JobRepository jobRepository,
             PlatformTransactionManager transactionManager,
@@ -154,6 +173,21 @@ public class JobConfig {
                 .build();
     }
 
+    /**
+     * Step 3의 Reader. 좌표가 없는 단지를 DB에서 한 번에 읽어 List에 담고, 하나씩 내준다.
+     *
+     * - 읽는 것: 단지 번호 + 주소 조립에 필요한 값. 시도·시군구 이름은 apt_complex에 없어서 region과 JOIN한다.
+     *   예) 11680-218 | 서울특별시 | 강남구 | 대치동 316 | 삼성로 212
+     * - WHERE location IS NULL: SQL에서 NULL은 "= NULL"로 비교하면 항상 거짓이라 IS NULL을 써야 한다.
+     *   이 조건 덕분에 한 번 좌표를 채운 단지는 다음 실행부터 읽히지 않는다 → 카카오 호출 자체가 없다.
+     * - @StepScope: 앱이 켜질 때가 아니라 이 Step이 시작될 때 SQL을 실행한다.
+     *   그래야 바로 앞 collectStep에서 새로 들어온 단지까지 포함된다.
+     * - 왜 List로 한 번에 읽나: Writer가 location을 채우면 "location IS NULL" 조건의 결과가 바뀐다.
+     *   여러 번 나눠 읽는 방식(페이지 단위)은 정렬 키를 잘못 잡으면 행을 건너뛸 수 있다. 시작할 때 한 번 다 읽으면
+     *   그런 문제가 없다. 단지 수가 수만 개로 커지면 JdbcCursorItemReader / JdbcPagingItemReader(keyset)를 검토한다.
+     * - jdbcTemplate.query(sql, RowMapper): SQL 결과의 각 행을 람다로 객체 하나씩 바꿔 List로 돌려준다.
+     *   rs.getString("컬럼명")에는 자바 필드 이름(sidoName)이 아니라 DB 컬럼 이름(sido_name)을 넣는다.
+     */
     @Bean
     @StepScope
     public ItemReader<GeocodeTarget> geocodeTargetReader(JdbcTemplate jdbcTemplate) {
