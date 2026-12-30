@@ -1,5 +1,7 @@
 package com.hy.estate.batch.job;
 
+import com.hy.estate.batch.geocode.GeocodeTarget;
+import com.hy.estate.batch.geocode.GeocodedComplex;
 import com.hy.estate.batch.util.CollectTarget;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.batch.core.configuration.annotation.StepScope;
@@ -12,6 +14,7 @@ import org.springframework.batch.infrastructure.item.ItemReader;
 import org.springframework.batch.infrastructure.item.support.ListItemReader;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.ArrayList;
@@ -56,10 +59,12 @@ public class JobConfig {
             JobRepository jobRepository,
             Step prepareTargetsStep,
             Step collectStep,
+            Step geocodeStep,
             CollectResultListener collectResultListener) {
         return new JobBuilder("aptTradeDataJob", jobRepository)
                 .start(prepareTargetsStep)
                 .next(collectStep)
+                .next(geocodeStep)
                 .listener(collectResultListener)
                 .build();
     }
@@ -129,6 +134,44 @@ public class JobConfig {
             String[] parts = target.split("\\|");
             items.add(new CollectTarget(parts[0], parts[1] ));
         }
+
+        return new ListItemReader<>(items);
+    }
+
+    @Bean
+    public Step geocodeStep(JobRepository jobRepository,
+            PlatformTransactionManager transactionManager,
+            ItemReader<GeocodeTarget> geocodeTargetReader,
+            GeocodeProcessor geocodeProcessor,
+            GeocodeWriter geocodeWriter
+    ) {
+        return new StepBuilder("geocodeStep", jobRepository)
+                .<GeocodeTarget, GeocodedComplex>chunk(10)
+                .transactionManager(transactionManager)
+                .reader(geocodeTargetReader)
+                .processor(geocodeProcessor)
+                .writer(geocodeWriter)
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    public ItemReader<GeocodeTarget> geocodeTargetReader(JdbcTemplate jdbcTemplate) {
+        String sql = """
+                SELECT c.apt_seq, r.sido_name, r.sgg_name, c.jibun_address, c.road_address
+                FROM apt_complex c
+                JOIN region r ON c.sgg_code = r.sgg_code
+                WHERE c.location IS NULL
+                ORDER BY c.apt_seq
+                """;
+
+        List<GeocodeTarget> items = jdbcTemplate.query(sql, (rs,rowNum) -> new GeocodeTarget(
+                rs.getString("apt_seq"),
+                rs.getString("sido_Name"),
+                rs.getString("sgg_name"),
+                rs.getString("jibun_address"),
+                rs.getString("road_address")
+        ));
 
         return new ListItemReader<>(items);
     }
