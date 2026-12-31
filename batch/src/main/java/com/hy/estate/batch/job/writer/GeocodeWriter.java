@@ -1,4 +1,4 @@
-package com.hy.estate.batch.job;
+package com.hy.estate.batch.job.writer;
 
 import com.hy.estate.batch.geocode.GeocodedComplex;
 import org.springframework.batch.infrastructure.item.Chunk;

@@ -2,6 +2,10 @@ package com.hy.estate.batch.job;
 
 import com.hy.estate.batch.geocode.GeocodeTarget;
 import com.hy.estate.batch.geocode.GeocodedComplex;
+import com.hy.estate.batch.job.processor.FetchRawProcessor;
+import com.hy.estate.batch.job.processor.GeocodeProcessor;
+import com.hy.estate.batch.job.writer.GeocodeWriter;
+import com.hy.estate.batch.job.writer.RawKeyWriter;
 import com.hy.estate.batch.util.CollectTarget;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.batch.core.configuration.annotation.StepScope;
@@ -130,8 +134,7 @@ public class JobConfig {
     @Bean
     @StepScope
     public ItemReader<CollectTarget> collectTargetReader(
-            @Value("#{jobExecutionContext['collectTargets']}")
-            List<String> targets) {
+            @Value("#{jobExecutionContext['collectTargets']}") List<String> targets) {
 
         List<CollectTarget> items = new ArrayList<>();
         for (String target : targets) {

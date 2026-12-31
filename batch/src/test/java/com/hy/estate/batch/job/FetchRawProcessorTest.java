@@ -2,6 +2,7 @@ package com.hy.estate.batch.job;
 
 import com.hy.estate.batch.client.AptTradeApiClient;
 import com.hy.estate.batch.client.AptTradeXmlParser;
+import com.hy.estate.batch.job.processor.FetchRawProcessor;
 import com.hy.estate.batch.store.RawResponseStore;
 import com.hy.estate.batch.util.CollectTarget;
 import org.junit.jupiter.api.Test;

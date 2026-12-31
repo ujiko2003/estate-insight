@@ -1,6 +1,6 @@
-package com.hy.estate.batch.job;
+package com.hy.estate.batch.job.writer;
 
-import com.hy.estate.batch.convert.AptComplexRecord;
+import com.hy.estate.batch.job.RawSaveResult;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.batch.infrastructure.item.ItemWriter;

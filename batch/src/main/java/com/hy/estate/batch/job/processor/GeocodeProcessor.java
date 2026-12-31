@@ -1,4 +1,4 @@
-package com.hy.estate.batch.job;
+package com.hy.estate.batch.job.processor;
 
 import com.hy.estate.batch.geocode.*;
 import lombok.RequiredArgsConstructor;

@@ -1,4 +1,4 @@
-package com.hy.estate.batch.job;
+package com.hy.estate.batch.job.processor;
 
 import com.hy.estate.batch.client.AptTradeApiClient;
 import com.hy.estate.batch.client.AptTradePage;
@@ -7,9 +7,9 @@ import com.hy.estate.batch.client.AptTradeXmlParser;
 import com.hy.estate.batch.convert.AptComplexRecord;
 import com.hy.estate.batch.convert.AptTradeItemConverter;
 import com.hy.estate.batch.convert.AptTradeRecord;
+import com.hy.estate.batch.job.RawSaveResult;
 import com.hy.estate.batch.store.RawResponseStore;
 import com.hy.estate.batch.util.CollectTarget;
-import lombok.RequiredArgsConstructor;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.beans.factory.annotation.Value;
